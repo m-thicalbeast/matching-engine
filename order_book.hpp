@@ -4,7 +4,8 @@
 #include <vector>
 #include <optional>
 #include <map>
-#include <deque>
+#include<unordered_map>
+#include<list>
 
 using i64= int64_t;
 using u64= uint64_t;
@@ -30,16 +31,27 @@ class Trade{
         Side agressor_side= Side::Buy;
 };
 
+class OrderLocation{
+    public:
+        Side side=Side::Buy;
+        i64 price=0;
+        std::list<Order>::iterator order_iter;
+};
+
 class OrderBook{
     public:
         // matches against the opposite side and rests the remaining quantity in FIFO order
         std::vector<Trade> add_limit(u64 id, Side side, i64 price, u64 quantity);
+        std::vector<Trade> add_market(u64 id,Side side,u64 quantity); //executes market order, unfilled quantity is dropped
+        bool cancel(u64 order_id); //returns true if found and erased, false otherwise
 
-        std::optional<i64> best_bid();
-        std::optional<i64> best_ask();
-        u64 volume_at(Side side, i64 price);    // orders resting at that price level on the opposite side
+        bool is_crossed() const; // checks if the market is crossed, that is , if best_bid >=best_ask
+        std::optional<i64> Best_Bid_() const;
+        std::optional<i64> Best_Ask_() const;
+        u64 volume_at(Side side, i64 price) const;    // orders resting at that price level on the opposite side
 
     private:
-        std::map<i64, std::deque<Order>, std::greater<i64>> bids;   // highest bid first
-        std::map<i64, std::deque<Order>> asks;  // lowest ask first
+        std::map<i64, std::list<Order>, std::greater<i64>> bids;   // highest bid first
+        std::map<i64, std::list<Order>> asks;  // lowest ask first
+        std::unordered_map<u64,OrderLocation> order_map_; // maps order id to its location in OrderBook
 };
