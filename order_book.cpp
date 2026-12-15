@@ -34,9 +34,36 @@ u64 OrderBook::volume_at(Side side, i64 price) const{
     return total;
 }
 
-std::vector<Trade> OrderBook::add_limit(u64 id, Side side, i64 price, u64 quantity){
+bool OrderBook::has_sufficient_liquidity(Side side, i64 limit_price, u64 quantity) const{
+    u64 available= 0;
+
+    if (side== Side::Buy){
+        for (auto& [ask_price, orders]: asks){
+            if (ask_price> limit_price) break;
+            for (auto& order: orders){
+                available+= order.quantity;
+                if (available>= quantity) return true;
+            }
+        }
+    }
+    else{
+        for (auto& [bid_price, orders]: bids){
+            if (bid_price< limit_price) break;
+            for (auto& order: orders){
+                available+= order.quantity;
+                if (available>= quantity) return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<Trade> OrderBook::add_limit(u64 id, Side side, i64 price, u64 quantity, TimeinForce tif){
     std::vector<Trade> trades;
     if (quantity==0) return trades;
+
+    if (tif== TimeinForce::FOK && !(has_sufficient_liquidity(side, price, quantity))) return trades;
+
     u64 remaining= quantity;
 
     if (side== Side::Buy){
@@ -67,7 +94,7 @@ std::vector<Trade> OrderBook::add_limit(u64 id, Side side, i64 price, u64 quanti
             if (dq.empty()) asks.erase(it);
         }
 
-        if (remaining>0){   // rest any unfilled quantity on the bid side
+        if (remaining>0 && tif== TimeinForce::GTC){   // rest any unfilled quantity on the bid side
             bids[price].push_back(Order{id, Side::Buy, price, remaining});
             order_map_[id]= OrderLocation{side,price,(--bids[price].end())};
         }
@@ -99,7 +126,7 @@ std::vector<Trade> OrderBook::add_limit(u64 id, Side side, i64 price, u64 quanti
             if (dq.empty()) bids.erase(it);
         }
 
-        if (remaining>0){
+        if (remaining>0 && tif== TimeinForce::GTC){
             asks[price].push_back(Order{id, Side::Sell, price, remaining});
             order_map_[id]=OrderLocation{side,price,(--asks[price].end())};
         }
@@ -120,7 +147,7 @@ bool OrderBook::cancel(u64 order_id)
     {
         auto bid_it=bids.find(price);
         bid_it->second.erase(it);
-        if(bid_it->second.empty()) bids.erase(bid_it); // if the price level becomes empty, erase it
+        if(bid_it->second.empty()) bids.erase(bid_it);  // if the price level becomes empty, erase it
     }
     else{
         auto ask_it=asks.find(price);

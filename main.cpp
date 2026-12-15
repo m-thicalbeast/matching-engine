@@ -25,15 +25,15 @@ static void test_step1_limit_and_fifo() {
     assert(!cob.is_crossed());
 
     // Rest two asks at price 105 (FIFO: order 1 before order 2)
-    print_trades(ob.add_limit(1, Side::Sell, 105, 20));
+    print_trades(ob.add_limit(1, Side::Sell, 105, 20, TimeinForce::GTC));
     assert(!cob.is_crossed()); // one-sided ask book
-    print_trades(ob.add_limit(2, Side::Sell, 105, 30));
+    print_trades(ob.add_limit(2, Side::Sell, 105, 30, TimeinForce::GTC));
     assert(cob.Best_Ask_().value() == 105);
     assert(cob.volume_at(Side::Sell, 105) == 50);
     assert(!cob.is_crossed());
 
     // Buy 25 at 105: fills order 1 completely (20) and partially fills order 2 (5)
-    auto fills = ob.add_limit(3, Side::Buy, 105, 25);
+    auto fills = ob.add_limit(3, Side::Buy, 105, 25, TimeinForce::GTC);
     print_trades(fills);
     assert(fills.size() == 2);
     assert(fills[0].maker_orderid == 1 && fills[0].quantity == 20 && fills[0].agressor_side == Side::Buy);
@@ -45,7 +45,7 @@ static void test_step1_limit_and_fifo() {
     assert(!ob.cancel(1));
 
     // Buy 40 at 110: takes remaining 25 at 105, erases 105 level, rests 15 as bid at 110
-    fills = ob.add_limit(4, Side::Buy, 110, 40);
+    fills = ob.add_limit(4, Side::Buy, 110, 40, TimeinForce::GTC);
     print_trades(fills);
     assert(fills.size() == 1);
     assert(fills[0].maker_orderid == 2 && fills[0].price == 105 && fills[0].quantity == 25);
@@ -63,9 +63,9 @@ static void test_cancel() {
     assert(!ob.cancel(999));
 
     // Add multiple bids across two price levels
-    ob.add_limit(10, Side::Buy, 100, 15);
-    ob.add_limit(11, Side::Buy, 100, 25);
-    ob.add_limit(12, Side::Buy, 98, 40);
+    ob.add_limit(10, Side::Buy, 100, 15, TimeinForce::GTC);
+    ob.add_limit(11, Side::Buy, 100, 25, TimeinForce::GTC);
+    ob.add_limit(12, Side::Buy, 98, 40, TimeinForce::GTC);
     assert(ob.Best_Bid_().value() == 100);
     assert(ob.volume_at(Side::Buy, 100) == 40);
     assert(!ob.is_crossed());
@@ -88,8 +88,8 @@ static void test_cancel() {
     assert(!ob.is_crossed());
 
     // Verify same empty-level cleanup on the ask side
-    ob.add_limit(20, Side::Sell, 102, 10);
-    ob.add_limit(21, Side::Sell, 104, 20);
+    ob.add_limit(20, Side::Sell, 102, 10, TimeinForce::GTC);
+    ob.add_limit(21, Side::Sell, 104, 20, TimeinForce::GTC);
     assert(ob.Best_Ask_().value() == 102);
     assert(ob.cancel(20));
     assert(ob.Best_Ask_().value() == 104);
@@ -109,9 +109,9 @@ static void test_market_orders() {
     assert(!ob.is_crossed());
 
     // Seed ask book across two levels with multiple orders at the top level
-    ob.add_limit(1, Side::Sell, 101, 10);
-    ob.add_limit(2, Side::Sell, 101, 15);
-    ob.add_limit(3, Side::Sell, 103, 30);
+    ob.add_limit(1, Side::Sell, 101, 10, TimeinForce::GTC);
+    ob.add_limit(2, Side::Sell, 101, 15, TimeinForce::GTC);
+    ob.add_limit(3, Side::Sell, 103, 30, TimeinForce::GTC);
 
     // Zero-quantity market order is a no-op
     assert(ob.add_market(101, Side::Buy, 0).empty());
@@ -133,8 +133,8 @@ static void test_market_orders() {
     assert(!ob.is_crossed());
 
     // Oversized sell market order sweeps entire bid book and drops unfilled remainder
-    ob.add_limit(4, Side::Buy, 99, 12);
-    ob.add_limit(5, Side::Buy, 97, 8);
+    ob.add_limit(4, Side::Buy, 99, 12, TimeinForce::GTC);
+    ob.add_limit(5, Side::Buy, 97, 8, TimeinForce::GTC);
     assert(!ob.is_crossed());
 
     fills = ob.add_market(103, Side::Sell, 50); // only 20 total bid liquidity exists
@@ -156,18 +156,94 @@ static void test_book_invariants() {
     OrderBook ob;
 
     // Non-overlapping two-sided book
-    ob.add_limit(1, Side::Buy, 100, 10);
-    ob.add_limit(2, Side::Sell, 102, 10);
+    ob.add_limit(1, Side::Buy, 100, 10, TimeinForce::GTC);
+    ob.add_limit(2, Side::Sell, 102, 10, TimeinForce::GTC);
     assert(ob.Best_Bid_().value() == 100);
     assert(ob.Best_Ask_().value() == 102);
     assert(!ob.is_crossed());
 
     // Limit order matching exact best ask executes immediately, never leaving a locked book
-    auto fills = ob.add_limit(3, Side::Buy, 102, 10);
+    auto fills = ob.add_limit(3, Side::Buy, 102, 10, TimeinForce::GTC);
     assert(fills.size() == 1);
     assert(ob.Best_Bid_().value() == 100);
     assert(!ob.Best_Ask_().has_value());
     assert(!ob.is_crossed());
+}
+
+static void test_time_in_force() {
+    // 1. FOK fails atomically when liquidity within price limit is insufficient
+    {
+        OrderBook ob;
+        ob.add_limit(1, Side::Sell, 100, 5, TimeinForce::GTC);
+        ob.add_limit(2, Side::Sell, 101, 4, TimeinForce::GTC); // only 9 available <= 101
+
+        auto fills = ob.add_limit(3, Side::Buy, 101, 10, TimeinForce::FOK);
+        print_trades(fills);
+        assert(fills.empty());
+        assert(ob.volume_at(Side::Sell, 100) == 5);
+        assert(ob.volume_at(Side::Sell, 101) == 4);
+        assert(!ob.Best_Bid_().has_value());
+        assert(!ob.is_crossed());
+    }
+
+    // 2. FOK ignores liquidity above limit price
+    {
+        OrderBook ob;
+        ob.add_limit(1, Side::Sell, 100, 5, TimeinForce::GTC);
+        ob.add_limit(2, Side::Sell, 105, 20, TimeinForce::GTC); // above limit 101
+
+        auto fills = ob.add_limit(3, Side::Buy, 101, 10, TimeinForce::FOK);
+        print_trades(fills);
+        assert(fills.empty());
+        assert(ob.volume_at(Side::Sell, 100) == 5);
+        assert(ob.volume_at(Side::Sell, 105) == 20);
+        assert(!ob.is_crossed());
+    }
+
+    // 3. FOK succeeds across multiple valid price levels and consumes exact quantity
+    {
+        OrderBook ob;
+        ob.add_limit(1, Side::Sell, 100, 5, TimeinForce::GTC);
+        ob.add_limit(2, Side::Sell, 102, 7, TimeinForce::GTC);
+
+        auto fills = ob.add_limit(3, Side::Buy, 102, 10, TimeinForce::FOK);
+        print_trades(fills);
+        assert(fills.size() == 2);
+        assert(fills[0].maker_orderid == 1 && fills[0].price == 100 && fills[0].quantity == 5);
+        assert(fills[1].maker_orderid == 2 && fills[1].price == 102 && fills[1].quantity == 5);
+        assert(ob.volume_at(Side::Sell, 100) == 0);
+        assert(ob.volume_at(Side::Sell, 102) == 2);
+        assert(!ob.Best_Bid_().has_value());
+        assert(!ob.is_crossed());
+    }
+
+    // 4. IOC partially fills and cancels leftover without resting
+    {
+        OrderBook ob;
+        ob.add_limit(1, Side::Sell, 100, 4, TimeinForce::GTC);
+
+        auto fills = ob.add_limit(2, Side::Buy, 105, 10, TimeinForce::IOC);
+        print_trades(fills);
+        assert(fills.size() == 1);
+        assert(fills[0].maker_orderid == 1 && fills[0].price == 100 && fills[0].quantity == 4);
+        assert(ob.volume_at(Side::Buy, 105) == 0);
+        assert(!ob.Best_Bid_().has_value());
+        assert(!ob.Best_Ask_().has_value());
+        assert(!ob.is_crossed());
+    }
+
+    // 5. IOC with no matching price does not rest on the book
+    {
+        OrderBook ob;
+        ob.add_limit(1, Side::Sell, 110, 5, TimeinForce::GTC);
+
+        auto fills = ob.add_limit(2, Side::Buy, 105, 5, TimeinForce::IOC);
+        print_trades(fills);
+        assert(fills.empty());
+        assert(!ob.Best_Bid_().has_value());
+        assert(ob.Best_Ask_().value() == 110);
+        assert(!ob.is_crossed());
+    }
 }
 
 int main() {
@@ -175,7 +251,8 @@ int main() {
     test_cancel();
     test_market_orders();
     test_book_invariants();
+    test_time_in_force();
 
-    std::cout << "All Step 1 & Step 2 checks passed.\n";
+    std::cout << "All Step 1, Step 2 & Step 3 checks passed.\n";
     return 0;
 }
