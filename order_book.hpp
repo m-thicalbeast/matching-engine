@@ -18,16 +18,27 @@ enum class TimeinForce{
     GTC, IOC, FOK
 };
 
+enum class STPPolicy{
+    CancelResting,
+    CancelIncoming,
+    CancelBoth,
+    DecrementCancel
+};
+
 class Order{
     public:
-        u64 id= 0;
+        u64 userId=0;
+        u64 OrderId= 0;
         Side side= Side::Buy;
         i64 price= 0;
         u64 quantity= 0;
+        STPPolicy stp=STPPolicy::CancelResting;
 };
 
 class Trade{
     public:
+        u64 taker_userID=0;
+        u64 maker_userID=0;
         u64 taker_orderid= 0;
         u64 maker_orderid= 0;
         i64 price= 0;
@@ -45,10 +56,11 @@ class OrderLocation{
 class OrderBook{
     public:
         // matches against the opposite side and rests the remaining quantity in FIFO order
-        std::vector<Trade> add_limit(u64 id, Side side, i64 price, u64 quantity, TimeinForce tif);
-        std::vector<Trade> add_market(u64 id,Side side,u64 quantity); //executes market order, unfilled quantity is dropped
+        std::vector<Trade> add_limit(u64 user_id,u64 id, Side side, i64 price, u64 quantity, TimeinForce tif,STPPolicy stp_policy);
+        std::vector<Trade> add_market(u64 user_id,u64 id,Side side,u64 quantity,STPPolicy stp_policy); //executes market order, unfilled quantity is dropped
         bool cancel(u64 order_id); // returns true if found and erased, false otherwise
-
+        bool modify(u64 user_id,u64 order_id,i64 new_price,i64 new_qty);
+        
         bool is_crossed() const; // checks if the market is crossed, that is , if best_bid >=best_ask
         std::optional<i64> Best_Bid_() const;
         std::optional<i64> Best_Ask_() const;
@@ -58,7 +70,8 @@ class OrderBook{
         std::map<i64, std::list<Order>, std::greater<i64>> bids;   // highest bid first
         std::map<i64, std::list<Order>> asks;  // lowest ask first
         std::unordered_map<u64,OrderLocation> order_map_; // maps order id to its location in OrderBook
-
+        
+        void HandleSTP(u64& remaining, std::list<Order>& ls,STPPolicy stp);
         // checks if FOK is possible
-        bool has_sufficient_liquidity(Side side, i64 limit_price, u64 quantity) const; 
+        bool has_sufficient_liquidity(u64 user_id,Side side, i64 limit_price, u64 quantity, STPPolicy stp) const; 
 };

@@ -34,13 +34,18 @@ u64 OrderBook::volume_at(Side side, i64 price) const{
     return total;
 }
 
-bool OrderBook::has_sufficient_liquidity(Side side, i64 limit_price, u64 quantity) const{
+bool OrderBook::has_sufficient_liquidity(u64 user_id,Side side, i64 limit_price, u64 quantity, STPPolicy stp) const{
     u64 available= 0;
 
     if (side== Side::Buy){
         for (auto& [ask_price, orders]: asks){
             if (ask_price> limit_price) break;
             for (auto& order: orders){
+                if(order.userId==user_id)
+                {
+                    if(stp!=STPPolicy::CancelResting) return false;
+                    continue;
+                }
                 available+= order.quantity;
                 if (available>= quantity) return true;
             }
@@ -50,6 +55,11 @@ bool OrderBook::has_sufficient_liquidity(Side side, i64 limit_price, u64 quantit
         for (auto& [bid_price, orders]: bids){
             if (bid_price< limit_price) break;
             for (auto& order: orders){
+                if(order.userId==user_id)
+                {
+                    if(stp!=STPPolicy::CancelResting) return false;
+                    continue;
+                }
                 available+= order.quantity;
                 if (available>= quantity) return true;
             }
@@ -58,17 +68,18 @@ bool OrderBook::has_sufficient_liquidity(Side side, i64 limit_price, u64 quantit
     return false;
 }
 
-std::vector<Trade> OrderBook::add_limit(u64 id, Side side, i64 price, u64 quantity, TimeinForce tif){
+std::vector<Trade> OrderBook::add_limit(u64 user_id,u64 id, Side side, i64 price, u64 quantity, TimeinForce tif,STPPolicy stp_policy){
     std::vector<Trade> trades;
     if (quantity==0) return trades;
 
-    if (tif== TimeinForce::FOK && !(has_sufficient_liquidity(side, price, quantity))) return trades;
+    if (tif== TimeinForce::FOK && !(has_sufficient_liquidity(user_id,side, price, quantity,stp_policy))) return trades;
 
     u64 remaining= quantity;
 
     if (side== Side::Buy){
         // match against the lowest asks while ask price <= aggressor buy price
-        while (remaining>0 && !asks.empty()){
+        while (remaining>0 && !asks.empty())
+        {
             auto it= asks.begin();
             i64 ask_price= it->first;
 
@@ -77,16 +88,21 @@ std::vector<Trade> OrderBook::add_limit(u64 id, Side side, i64 price, u64 quanti
             auto& dq= it->second;   // The deque of the orders at the ask price
             while (remaining>0 && !dq.empty()){
                 Order& maker= dq.front();
+                if(user_id==maker.userId)
+                {
+                    HandleSTP(remaining,dq,stp_policy);
+                    continue;
+                }
                 u64 filled= std::min(remaining, maker.quantity);
 
-                trades.push_back(Trade{id, maker.id, ask_price, filled, side});
+                trades.push_back(Trade{user_id,maker.userId, id, maker.OrderId, ask_price, filled, side});
 
                 remaining-= filled;
                 maker.quantity-= filled;
 
                 if (maker.quantity==0) 
                 {
-                    order_map_.erase(maker.id);
+                    order_map_.erase(maker.OrderId);
                     dq.pop_front();
                 }
             }
@@ -95,7 +111,7 @@ std::vector<Trade> OrderBook::add_limit(u64 id, Side side, i64 price, u64 quanti
         }
 
         if (remaining>0 && tif== TimeinForce::GTC){   // rest any unfilled quantity on the bid side
-            bids[price].push_back(Order{id, Side::Buy, price, remaining});
+            bids[price].push_back(Order{user_id,id,Side::Buy, price, remaining,stp_policy});
             order_map_[id]= OrderLocation{side,price,(--bids[price].end())};
         }
     }
@@ -109,16 +125,21 @@ std::vector<Trade> OrderBook::add_limit(u64 id, Side side, i64 price, u64 quanti
             auto& dq= it->second;
             while (remaining>0 && !dq.empty()){
                 Order& maker= dq.front();
-                u64 filled= std::min(remaining, maker.quantity);
+                if(user_id==maker.userId)
+                {
+                    HandleSTP(remaining,dq,stp_policy);
+                    continue;
+                }
 
-                trades.push_back(Trade{id, maker.id, bid_price, filled, side});
+                u64 filled= std::min(remaining, maker.quantity);
+                trades.push_back(Trade{user_id,maker.userId,id, maker.OrderId, bid_price, filled, side});
 
                 remaining-= filled;
                 maker.quantity-= filled;
 
                 if (maker.quantity==0) 
                 {
-                    order_map_.erase(maker.id);
+                    order_map_.erase(maker.OrderId);
                     dq.pop_front();
                 }
             }
@@ -127,7 +148,7 @@ std::vector<Trade> OrderBook::add_limit(u64 id, Side side, i64 price, u64 quanti
         }
 
         if (remaining>0 && tif== TimeinForce::GTC){
-            asks[price].push_back(Order{id, Side::Sell, price, remaining});
+            asks[price].push_back(Order{user_id,id, Side::Sell, price, remaining,stp_policy});
             order_map_[id]=OrderLocation{side,price,(--asks[price].end())};
         }
     }
@@ -159,7 +180,7 @@ bool OrderBook::cancel(u64 order_id)
     return true;
 }
 
-std::vector<Trade> OrderBook::add_market(u64 id, Side side, u64 quantity)
+std::vector<Trade> OrderBook::add_market(u64 user_id,u64 id, Side side, u64 quantity,STPPolicy stp_policy)
 {
     std::vector<Trade> trades;
     if(quantity==0) return trades;
@@ -175,16 +196,20 @@ std::vector<Trade> OrderBook::add_market(u64 id, Side side, u64 quantity)
             while(remaining>0 && !ls.empty())
             {
                 auto& maker = ls.front();
-                
+                if(user_id==maker.userId)
+                {
+                    HandleSTP(remaining,ls,stp_policy);
+                    continue;
+                }
                 u64 filled = std::min(remaining,maker.quantity);
-                trades.push_back(Trade{id,maker.id,price,filled,side});
+                trades.push_back(Trade{user_id,maker.userId,id,maker.OrderId,price,filled,side});
 
                 remaining-=filled;
                 maker.quantity-=filled;
 
                 if(maker.quantity==0)
                 {
-                    order_map_.erase(maker.id);
+                    order_map_.erase(maker.OrderId);
                     ls.pop_front();
                 }
             }
@@ -201,16 +226,20 @@ std::vector<Trade> OrderBook::add_market(u64 id, Side side, u64 quantity)
             while(remaining>0 && !ls.empty())
             {
                 auto& maker = ls.front();
-
+                if(user_id==maker.userId)
+                {
+                    HandleSTP(remaining,ls,stp_policy);
+                    continue;
+                }
                 u64 filled=std::min(maker.quantity,remaining);
-                trades.push_back(Trade{id,maker.id,price,filled,side});
+                trades.push_back(Trade{user_id,maker.userId,id,maker.OrderId,price,filled,side});
 
                 maker.quantity-=filled;
                 remaining-=filled;
 
                 if(maker.quantity==0)
                 {
-                    order_map_.erase(maker.id);
+                    order_map_.erase(maker.OrderId );
                     ls.pop_front();
                 }
 
@@ -228,4 +257,72 @@ bool OrderBook::is_crossed() const
 
     if(!best_bid.has_value() || !best_ask.has_value() || best_ask > best_bid) return false;
     return true;
+}
+
+bool OrderBook::modify(u64 user_id,u64 order_id,i64 new_price,i64 new_qty)
+{
+    if(new_qty<0) return false;
+    auto map_it = order_map_.find(order_id);
+    if(map_it==order_map_.end()) return false; // if order_id doesnot exist, we return false
+    
+    OrderLocation& ord_loc=map_it->second;
+    std::list<Order>:: iterator ord_it = ord_loc.order_iter;
+    if(ord_it->userId!=user_id)
+    {
+        return false;// cant allow a different user to change order of another user.
+    }
+    if(new_qty==0) return cancel(order_id); // new_qty==0 is same as cancelling the order
+    Side side = ord_loc.side;
+    i64 old_price = ord_loc.price;
+    STPPolicy stp=ord_it->stp;
+    if(old_price==new_price && ord_it->quantity >= static_cast<u64>(new_qty)) // FIFO sustained only if new qty is less than equal to old one,
+    {
+        ord_it->quantity=new_qty; // if you increase the volume, you get pushed back
+        return true;
+    }
+
+    cancel(order_id);
+    add_limit(user_id,order_id,side,new_price,new_qty,TimeinForce::GTC,stp);
+    return true;
+}   
+
+void OrderBook::HandleSTP(u64& remaining, std::list<Order>& ls, STPPolicy stp_policy)
+{
+    Order& maker= ls.front();
+    switch (stp_policy)
+    {
+    case STPPolicy::CancelResting:
+        order_map_.erase(maker.OrderId);
+        ls.pop_front();
+        break;
+
+    case STPPolicy::CancelIncoming:
+        remaining = 0;
+        break;
+
+    case STPPolicy::CancelBoth:
+        remaining = 0;
+        order_map_.erase(maker.OrderId);
+        ls.pop_front();
+        break;
+
+    case STPPolicy::DecrementCancel:
+        if (maker.quantity > remaining)
+        {
+            maker.quantity -= remaining;
+            remaining = 0;     
+        }
+        else if (maker.quantity < remaining)
+        {
+            remaining -= maker.quantity;
+            order_map_.erase(maker.OrderId);
+            ls.pop_front();
+        }
+        else
+        {
+            order_map_.erase(maker.OrderId);
+            ls.pop_front();
+            remaining = 0;
+        }
+    }
 }
