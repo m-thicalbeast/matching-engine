@@ -2,6 +2,19 @@
 #include <cassert>
 #include <iostream>
 
+static void assert_strict_monotonic_seq(const std::vector<EngineEvent>& events, u64 start_seq) {
+    u64 expected = start_seq;
+    for (const auto& ev : events) {
+        assert(ev.seq_num == expected);
+        if (ev.type == EventType::Trade) {
+            assert(ev.trade.quantity > 0);
+        } else {
+            assert(ev.delta.seq_num == ev.seq_num);
+        }
+        ++expected;
+    }
+}
+
 static void test_non_crossing_self_orders() {
     OrderBook ob;
     auto t1 = ob.add_limit(1, 10, Side::Buy, 99, 100, TimeinForce::GTC, STPPolicy::CancelResting);
@@ -10,6 +23,12 @@ static void test_non_crossing_self_orders() {
     assert(!ob.is_crossed());
     assert(ob.Best_Bid_() == 99);
     assert(ob.Best_Ask_() == 101);
+    assert(ob.last_seq_num() == 2);
+
+    auto events = ob.take_events();
+    assert(events.size() == 2);
+    assert_strict_monotonic_seq(events, 1);
+    assert(ob.events().empty());
     std::cout << "[PASS] test_non_crossing_self_orders\n";
 }
 
@@ -66,6 +85,16 @@ static void test_stp_decrement_cancel() {
     assert(ob.volume_at(Side::Sell, 100) == 60);
     assert(ob.volume_at(Side::Buy, 100) == 0);
 
+    // Verify last event is Modify with qty_delta == 40 and remaining_quantity == 60
+    const auto& evs = ob.events();
+    assert(!evs.empty());
+    const auto& last = evs.back();
+    assert(last.type == EventType::BookDelta);
+    assert(last.delta.action == DeltaAction::Modify);
+    assert(last.delta.orderId == 1);
+    assert(last.delta.quantity_delta == 40);
+    assert(last.delta.remaining_quantity == 60);
+
     // Case 2: maker (60) < incoming (100) -> maker removed, incoming continues with 40 and trades vs user 2
     ob.add_limit(2, 3, Side::Sell, 101, 40, TimeinForce::GTC, STPPolicy::CancelResting);
     auto t2 = ob.add_limit(1, 4, Side::Buy, 101, 100, TimeinForce::GTC, STPPolicy::DecrementCancel);
@@ -81,6 +110,9 @@ static void test_stp_decrement_cancel() {
     assert(t3.empty());
     assert(!ob.Best_Ask_().has_value());
     assert(!ob.Best_Bid_().has_value());
+
+    auto drained = ob.take_events();
+    assert_strict_monotonic_seq(drained, 1);
     std::cout << "[PASS] test_stp_decrement_cancel\n";
 }
 
@@ -97,6 +129,20 @@ static void test_stp_partial_then_self_hit() {
     assert(ob.volume_at(Side::Sell, 102) == 50);
     assert(ob.volume_at(Side::Buy, 103) == 0);
     std::cout << "[PASS] test_stp_partial_then_self_hit\n";
+}
+
+static void test_ioc_partial_no_rest() {
+    OrderBook ob;
+    ob.add_limit(2, 1, Side::Sell, 100, 40, TimeinForce::GTC, STPPolicy::CancelResting);
+
+    // IOC buys 100 @ 100 -> fills 40, drops remaining 60 (does NOT rest on bid side)
+    auto trades = ob.add_limit(1, 2, Side::Buy, 100, 100, TimeinForce::IOC, STPPolicy::CancelResting);
+    assert(trades.size() == 1);
+    assert(trades[0].quantity == 40);
+    assert(ob.volume_at(Side::Sell, 100) == 0);
+    assert(ob.volume_at(Side::Buy, 100) == 0);
+    assert(!ob.Best_Bid_().has_value());
+    std::cout << "[PASS] test_ioc_partial_no_rest\n";
 }
 
 static void test_fok_with_stp() {
@@ -164,6 +210,7 @@ int main() {
     test_stp_cancel_both();
     test_stp_decrement_cancel();
     test_stp_partial_then_self_hit();
+    test_ioc_partial_no_rest();
     test_fok_with_stp();
     test_market_order_stp();
     test_modify_auth_and_stp();
